@@ -2,16 +2,18 @@ pypdf
 pytesseract
 transformers
 langchain
+langchain_community
+langchain_huggingface
+langchain_text_splitter
+logging
+requests
+dotenv
+faulthandler
 accelerate
 tiktoken
-sentence_transformers==2.7.0
-langchain_huggingface
-langchain_chroma
-langchain_community
+sentence_transformers
 streamlit
 requests
-langchain_text_splitters
 pdf2image
-pysqlite3-binary
 protobuf==3.20.1
 
