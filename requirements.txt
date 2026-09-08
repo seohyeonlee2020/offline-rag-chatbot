@@ -1,19 +1,18 @@
+streamlit
 pypdf
 pytesseract
+pdf2image
 transformers
 langchain
 langchain_community
 langchain_huggingface
-langchain_text_splitter
+langchain_text_splitters
 logging
 requests
 dotenv
-faulthandler
 accelerate
 tiktoken
 sentence_transformers
-streamlit
 requests
-pdf2image
 protobuf==3.20.1
 
