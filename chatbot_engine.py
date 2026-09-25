@@ -180,39 +180,6 @@ def check_ollama_status():
         return False, f"Ollama check failed: {str(e)}"
 
 
-def get_model_response(prompt, answering_model):
-    try:
-        response = requests.post(
-            "http://localhost:11434/api/generate",
-            json={
-                "model": answering_model,
-                "prompt": prompt,
-                "stream": False,
-                "options": {
-                    "num_ctx": 2048,
-                    "temperature": 0.4,
-                    "top_p": 0.9,
-                    "max_tokens": 512,
-                },
-                "keep_alive": 0,
-            },
-            timeout=60,  # Increased timeout for model processing
-        )
-
-        if response.status_code == 200:
-            result = response.json()
-            return result.get("response", "No response generated")
-        else:
-            return f"Ollama API Error: HTTP {response.status_code} - {response.text}"
-
-    except requests.exceptions.Timeout:
-        return "Request timed out. The model might be processing a complex query."
-    except requests.exceptions.ConnectionError:
-        return "Cannot connect to Ollama. Please ensure Ollama is running."
-    except Exception as e:
-        return f"Chatbot Error: {str(e)}"
-
-
 class ChatbotEngine:
     def __init__(self, index_path=INDEX_PATH):
         self.documents = prepare_documents()
@@ -223,7 +190,7 @@ class ChatbotEngine:
 
     def retrieve_relevant_context(self, user_question: str, k: int = 2) -> str:
         # 1. Similarity search
-        retrieval_start_time = time.time()
+        retrieval_start_time = time.perf_counter()
         retrieved_docs = self.vectorstore.similarity_search(user_question, k=k)
         retrieval_end_time = time.time()
         retrieval_time = retrieval_end_time - retrieval_start_time
@@ -232,26 +199,29 @@ class ChatbotEngine:
         )
 
         if not retrieved_docs:
-            retrieval_time = 0
             retrieval_success = False
+            retrieval_time = time.perf_counter() - retrieval_start_time
             logging.warning(f"No documents retrieved for user question {user_question}")
 
         else:
             retrieval_success = True
+
             # Create context from retrieved docs
-            context_from_retrieved_docs = "\n\n".join(
-                [
-                    f"Source: {doc.metadata.get('filename', 'Unknown')}\n{doc.page_content}"
-                    for doc in retrieved_docs
-                ]
-            )
-            print("context being added", context_from_retrieved_docs)
+            formatted_context_chunks = [
+                f"Source: {doc.metadata.get('filename', 'Unknown')}\n{doc.page_content}"
+                for doc in retrieved_docs
+            ]
+            context_from_retrieved_docs = "\n\n".join(formatted_context_chunks)
+
+            retrieval_time = time.perf_counter() - retrieval_start_time
+
+            # print("context being added", context_from_retrieved_docs)
             return {
                 "output": context_from_retrieved_docs,
                 "retrieval_success": retrieval_success,
                 "retrieval_time": retrieval_time,
                 "retrieval_k": k,
-                "retrieved_docs": retrieved_docs,
+                "retrieved_docs": formatted_context_chunks,
             }
 
     def dynamically_generate_context(self, context_from_retrieved_docs, user_question):
@@ -265,7 +235,8 @@ class ChatbotEngine:
 
     def get_model_response(self, prompt, answering_model):
         try:
-            response_start_time = time.time()
+            response_start_time = time.perf_counter()
+
             response = requests.post(
                 "http://localhost:11434/api/generate",
                 json={
@@ -282,12 +253,11 @@ class ChatbotEngine:
                 },
                 timeout=40,  # Increased timeout to 60s to allow for processing time -> decreased back to 40s
             )
-            response_end_time = time.time()
-            response_time = response_end_time - response_start_time
 
             if response.status_code == 200:
                 result = response.json()
                 response_success = True
+                response_time = time.perf_counter() - response_start_time
                 return {
                     "output": result.get("response", "No response generated"),
                     "response_success": response_success,
@@ -295,6 +265,7 @@ class ChatbotEngine:
                 }
             else:
                 response_success = False
+                response_time = time.perf_counter() - response_start_time
                 return {
                     "output": f"Ollama API Error: HTTP {response.status_code} - {response.text}",
                     "response_success": response_success,
@@ -303,13 +274,78 @@ class ChatbotEngine:
 
         except requests.exceptions.Timeout:
             response_success = False
-            return "Request timed out. The model might be processing a complex query."
+            response_time = time.perf_counter() - response_start_time
+            return {
+                "output": "",
+                "response_success": response_success,
+                "response_time": response_time,
+                "error": "Request timed out. The model might be processing a complex query.",
+            }
         except requests.exceptions.ConnectionError:
             response_success = False
-            return "Cannot connect to Ollama. Please ensure Ollama is running."
+            response_time = time.perf_counter() - response_start_time
+            return {
+                "output": "",
+                "response_success": response_success,
+                "response_time": response_time,
+                "error": "Cannot connect to Ollama. Please ensure Ollama is running.",
+            }
         except Exception as e:
             response_success = False
-            return f"Chatbot Error: {str(e)}"
+            response_time = time.perf_counter() - response_start_time
+            logging.exception("Model response failed")
+            return {
+                "output": "",
+                "response_success": response_success,
+                "response_time": response_time,
+                "error": "{str(e)}",
+            }
+
+    # all in one
+    def answer(self, question, answering_model):
+        total_start_time = time.perf_counter()
+
+        retrieval = self.retrieve_relevant_context(question)
+
+        retrieval_success = retrieval["retrieval_success"]
+        num_of_retrieved_docs = retrieval["retrieval_k"]
+        retrieval_time = retrieval["retrieval_time"]
+        retrieved_docs = retrieval["retrieved_docs"]
+
+        if not retrieval_success:
+            return {
+                "output": "",
+                "response_success": False,
+                "response_time": None,
+                "retrieval_success": False,
+                "retrieval_time": retrieval_time,
+                "retrieval_k": num_of_retrieved_docs,
+                "retrieved_docs": retrieved_docs,
+                "total_latency": time.perf_counter() - total_start_time,
+                "error": retrieval.get("error", "Retrieval failed"),
+            }
+
+        context_from_retrieved_docs = retrieval["output"]
+        prompt = self.dynamically_generate_context(
+            context_from_retrieved_docs, question
+        )
+
+        result = self.get_model_response(prompt, answering_model)
+
+        response_success = result["response_success"]
+
+        return {
+            "output": result["output"],
+            "response_success": response_success,
+            "response_time": result["response_time"],
+            "retrieval_success": retrieval_success,
+            "retrieval_time": retrieval_time,
+            "retrieval_k": num_of_retrieved_docs,
+            "retrieved_docs": retrieved_docs,
+            "answering_model": answering_model,
+            "total_latency": time.perf_counter() - total_start_time,
+            "error": result.get("error") if not response_success else None,
+        }
 
 
 """
