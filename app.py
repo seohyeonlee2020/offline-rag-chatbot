@@ -106,47 +106,37 @@ if user_question := st.chat_input(
                 progress_bar = st.progress(0)
                 status_text = st.empty()
 
-                # Step 1: Retrieve relevant documents
-                status_text.text("🔍 Searching for relevant documents...")
-                progress_bar.progress(25)
-                output = engine.retrieve_relevant_context(user_question)
-                context_from_retrieved_docs = output["output"]
-                retrieval_success = output["retrieval_success"]
-                num_of_retrieved_docs = output["retrieval_k"]
-                retrieval_time = output["retrieval_time"]
-                retrieved_docs = output["retrieved_docs"]
+                results = engine.answer(user_question, user_model_choice)
+
+                retrieval_success = results["retrieval_success"]
 
                 if not retrieval_success:
                     st.warning(
                         "❓ No relevant documents found. Try rephrasing your question or using more specific terms."
                     )
                     logging.warning("No documents retrieved for user question")
-                else:
-                    # Step 2: combine retrieved docs, user question, and prompt template to generate context given to sLM
-                    prompt = engine.dynamically_generate_context(
-                        context_from_retrieved_docs, user_question
-                    )
 
-                    # Step 3: Generate response
-                    progress_bar.progress(75)
-                    status_text.text("🤖 Generating AI response...")
+                context_from_retrieved_docs = results["output"]
+                num_of_retrieved_docs = results["retrieval_k"]
+                retrieval_time = results["retrieval_time"]
+                retrieved_docs = results["retrieved_docs"]
+                retrieval_k = results["retrieval_k"]
 
-                    output = engine.get_model_response(
-                        prompt, answering_model=user_model_choice
-                    )
+                progress_bar.progress(75)
+                status_text.text("🤖 Generating AI response...")
 
-                    model_response = output["output"]
-                    response_time = output["response_time"]
+                model_response = results["output"]
+                response_time = results["response_time"]
+                response_success = results["response_success"]
+                total_latency = results["total_latency"]
+                error = (results["error"] if not response_success else None,)
 
-                    # model_response = engine.query(user_question, answering_model=user_model_choice)
-
-                    # Complete progress
-                    progress_bar.progress(100)
-                    status_text.text("✅ Response generated!")
-                    logging.info(f"Total response time: {response_time:2f} seconds")
-
-                    # log response
-                    logging.info(f"response: {model_response}")
+                # Complete progress
+                progress_bar.progress(100)
+                status_text.text("✅ Response generated!")
+                logging.info(f"Total response time: {response_time:2f} seconds")
+                logging.info(f"Total latency: {total_latency:2f} seconds")
+                logging.info(f"response: {model_response}")
 
                 # Clear progress indicators
                 time.sleep(0.5)
@@ -166,18 +156,28 @@ if user_question := st.chat_input(
 
                 # display performance metrics
                 if model_response:
-                    col1, col2, col3 = st.columns(3)
+                    col1, col2, col3, col4, col5 = st.columns(5)
                     with col1:
                         try:
-                            st.metric("⏱️ Response Time", f"{response_time:.2f}s")
+                            st.metric("⏱️ Retrieval Time", f"{retrieval_time:.2f}s")
+                        except:
+                            print("no retrieval time logged")
+                    with col2:
+                        try:
+                            st.metric("Response Time", f"{response_time:.2f}s")
                         except:
                             print("no response time logged")
-                    with col2:
+                    with col3:
+                        try:
+                            st.metric("Total Latency", f"{total_latency:.2f}s")
+                        except:
+                            print("no latency logged")
+                    with col4:
                         try:
                             st.metric("📚 Sources Found", num_of_retrieved_docs)
                         except:
                             print("no docs retrieved")
-                    with col3:
+                    with col5:
                         st.metric("🤖 Model Used", user_model_choice)
 
                     # Show debug info in expandable section
