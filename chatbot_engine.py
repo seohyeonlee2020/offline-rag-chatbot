@@ -32,6 +32,13 @@ TEXT_JSON = "./disaster_relief_text_data.json"
 INDEX_PATH = "./faiss_index"
 EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
 EMBEDDING_PATH = "./hf-embeddings"
+ANSWERING_MODEL_CHOICE = [
+    "qwen2:0.5b",
+    "qwen3:0.6b",
+    "tinyllama",
+    "smollm:135m",
+    "smollm:360m",
+]
 
 
 def load_text_data(train_dir=TRAIN_DIR, text_filename=TEXT_JSON):
@@ -302,8 +309,37 @@ class ChatbotEngine:
             }
 
     # all in one
-    def answer(self, question, answering_model):
+    def answer(self, question, answering_model, answering_mode="rag"):
         total_start_time = time.perf_counter()
+
+        # baseline model, no system prompt, no RAG
+        if answering_mode == "baseline-model":
+            result = self.get_model_response(question, answering_model)
+            return {
+                "output": result["output"],
+                "context_from_retrieved_docs": None,
+                "response_success": result["response_success"],
+                "response_time": result["response_time"],
+                "total_latency": time.perf_counter() - total_start_time,
+                "error": result.get("error")
+                if not result["response_success"]
+                else None,
+            }
+
+        # model with system prompt, but no RAG
+        elif answering_mode == "no-rag":
+            prompt = self.dynamically_generate_context("", question)
+            result = self.get_model_response(prompt, answering_model)
+            return {
+                "output": result["output"],
+                "context_from_retrieved_docs": None,
+                "response_success": result["response_success"],
+                "response_time": result["response_time"],
+                "total_latency": time.perf_counter() - total_start_time,
+                "error": result.get("error")
+                if not result["response_success"]
+                else None,
+            }
 
         retrieval = self.retrieve_relevant_context(question)
 
@@ -315,6 +351,7 @@ class ChatbotEngine:
         if not retrieval_success:
             return {
                 "output": "",
+                "context_from_retrieved_docs": None,
                 "response_success": False,
                 "response_time": None,
                 "retrieval_success": False,
@@ -338,11 +375,11 @@ class ChatbotEngine:
             "output": result["output"],
             "response_success": response_success,
             "response_time": result["response_time"],
+            "context_from_retrieved_docs": context_from_retrieved_docs,
             "retrieval_success": retrieval_success,
             "retrieval_time": retrieval_time,
             "retrieval_k": num_of_retrieved_docs,
             "retrieved_docs": retrieved_docs,
-            "answering_model": answering_model,
             "total_latency": time.perf_counter() - total_start_time,
             "error": result.get("error") if not response_success else None,
         }
