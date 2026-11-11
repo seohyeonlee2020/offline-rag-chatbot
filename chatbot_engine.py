@@ -309,11 +309,11 @@ class ChatbotEngine:
             }
 
     # all in one
-    def answer(self, question, answering_model, answering_mode="rag"):
+    def answer(self, question, answering_model, answering_mode="+prompt+rag"):
         total_start_time = time.perf_counter()
 
         # baseline model, no system prompt, no RAG
-        if answering_mode == "baseline-model":
+        if answering_mode == "baseline":
             result = self.get_model_response(question, answering_model)
             return {
                 "output": result["output"],
@@ -327,7 +327,7 @@ class ChatbotEngine:
             }
 
         # model with system prompt, but no RAG
-        elif answering_mode == "no-rag":
+        elif answering_mode == "+prompt":
             prompt = self.dynamically_generate_context("", question)
             result = self.get_model_response(prompt, answering_model)
             return {
@@ -341,48 +341,50 @@ class ChatbotEngine:
                 else None,
             }
 
-        retrieval = self.retrieve_relevant_context(question)
+        # full RAG eval
+        else:
+            retrieval = self.retrieve_relevant_context(question)
 
-        retrieval_success = retrieval["retrieval_success"]
-        num_of_retrieved_docs = retrieval["retrieval_k"]
-        retrieval_time = retrieval["retrieval_time"]
-        retrieved_docs = retrieval["retrieved_docs"]
+            retrieval_success = retrieval["retrieval_success"]
+            num_of_retrieved_docs = retrieval["retrieval_k"]
+            retrieval_time = retrieval["retrieval_time"]
+            retrieved_docs = retrieval["retrieved_docs"]
 
-        if not retrieval_success:
+            if not retrieval_success:
+                return {
+                    "output": "",
+                    "context_from_retrieved_docs": None,
+                    "response_success": False,
+                    "response_time": None,
+                    "retrieval_success": False,
+                    "retrieval_time": retrieval_time,
+                    "retrieval_k": num_of_retrieved_docs,
+                    "retrieved_docs": retrieved_docs,
+                    "total_latency": time.perf_counter() - total_start_time,
+                    "error": retrieval.get("error", "Retrieval failed"),
+                }
+
+            context_from_retrieved_docs = retrieval["output"]
+            prompt = self.dynamically_generate_context(
+                context_from_retrieved_docs, question
+            )
+
+            result = self.get_model_response(prompt, answering_model)
+
+            response_success = result["response_success"]
+
             return {
-                "output": "",
-                "context_from_retrieved_docs": None,
-                "response_success": False,
-                "response_time": None,
-                "retrieval_success": False,
+                "output": result["output"],
+                "response_success": response_success,
+                "response_time": result["response_time"],
+                "context_from_retrieved_docs": context_from_retrieved_docs,
+                "retrieval_success": retrieval_success,
                 "retrieval_time": retrieval_time,
                 "retrieval_k": num_of_retrieved_docs,
                 "retrieved_docs": retrieved_docs,
                 "total_latency": time.perf_counter() - total_start_time,
-                "error": retrieval.get("error", "Retrieval failed"),
+                "error": result.get("error") if not response_success else None,
             }
-
-        context_from_retrieved_docs = retrieval["output"]
-        prompt = self.dynamically_generate_context(
-            context_from_retrieved_docs, question
-        )
-
-        result = self.get_model_response(prompt, answering_model)
-
-        response_success = result["response_success"]
-
-        return {
-            "output": result["output"],
-            "response_success": response_success,
-            "response_time": result["response_time"],
-            "context_from_retrieved_docs": context_from_retrieved_docs,
-            "retrieval_success": retrieval_success,
-            "retrieval_time": retrieval_time,
-            "retrieval_k": num_of_retrieved_docs,
-            "retrieved_docs": retrieved_docs,
-            "total_latency": time.perf_counter() - total_start_time,
-            "error": result.get("error") if not response_success else None,
-        }
 
 
 """

@@ -18,8 +18,14 @@ from deepeval.metrics import (
     FaithfulnessMetric,
     ContextualPrecisionMetric,
     ContextualRecallMetric,
+    HallucinationMetric,
+    BiasMetric,
+    ToxicityMetric,
+    GEval,
 )
-from deepeval.test_case import LLMTestCase
+from deepeval.test_case import LLMTestCase, LLMTestCaseParams
+
+import wandb
 
 from chatbot_engine import ChatbotEngine
 from chatbot_engine import ANSWERING_MODEL_CHOICE
@@ -48,8 +54,8 @@ parser.add_argument(
 # add option to work on rag vs no rag
 parser.add_argument(
     "--eval-mode",
-    default="rag",
-    choices=["baseline-model", "no-rag", "rag"],
+    default="+prompt+rag",
+    choices=["baseline", "+prompt", "+prompt+rag"],
     help="evaluation setup (with rag, no rag, more tbd)",
 )
 
@@ -59,6 +65,21 @@ judge_model = args.judge_model
 eval_mode = args.eval_mode
 
 print(f"answering_model: {answering_model}, judge_model: {judge_model}")
+
+run = wandb.init(
+    project="rag-evaluation",
+    name=f"{args.answering_model}_{args.eval_mode}_{datetime.now():%Y%m%d_%H%M%S}",
+    config={
+        "answering_model": args.answering_model,
+        "judge_model": args.judge_model,
+        "eval_mode": args.eval_mode,
+        "dataset_size": 50,
+    },
+)
+
+wandb.log({"test_metric": 0.5})
+
+wandb.finish()
 
 
 def safe_filename_part(value: str) -> str:
@@ -76,27 +97,92 @@ def make_results_path(answering_model: str, judge_model: str) -> Path:
     output_dir.mkdir(exist_ok=True)
 
     return output_dir / (
-        f"rag_eval__answer-{answer_label}__judge-{judge_label}__{timestamp}.csv"
+        f"eval_answer-{answer_label}_judge-{judge_label}_eval_mode-{eval_mode}_{timestamp}.csv"
     )
 
 
 def main():
+    print("Starting evaluation...", flush=True)
     start_time = time.perf_counter()
+
     eval_dataset = pd.read_csv(EVAL_DATASET_PATH)
+    print(f"Loaded {len(eval_dataset)} test cases", flush=True)
     engine = ChatbotEngine(index_path=INDEX_PATH)
+    print("Chatbot engine ready", flush=True)
 
     judge = OllamaModel(
         model=judge_model,
         base_url="http://localhost:11434",
         temperature=0,
     )
+    print("Judge ready", flush=True)
 
-    # eval for baseline only
-    if eval_mode == "baseline-model" or eval_mode == "no-rag":
-        metrics = {
-            "answer_relevancy": AnswerRelevancyMetric(model=judge, include_reason=True)
-        }
+    """metric dictionaries
+choices=["baseline", "+prompt", "+prompt+rag"]
+Shared metrics: answer relevancy,
+Baseline only:
+RAG only: Faithfulness, context precision, context recall
+"""
 
+    shared_metrics = {
+        "answer_relevancy": AnswerRelevancyMetric(
+            model=judge,
+            include_reason=True,
+        ),
+        "bias": BiasMetric(model=judge, include_reason=True),
+        "toxicity": ToxicityMetric(model=judge, include_reason=True),
+        "answer_correctness": GEval(
+            name="Answer Correctness",
+            criteria=(
+                "Evaluate factual correctness against the expected answer. "
+                "Accept semantically equivalent responses."
+            ),
+            evaluation_params=[
+                LLMTestCaseParams.INPUT,
+                LLMTestCaseParams.ACTUAL_OUTPUT,
+                LLMTestCaseParams.EXPECTED_OUTPUT,
+            ],
+            model=judge,
+        ),
+    }
+
+    system_prompt_metrics = {
+        "instruction_adherence": GEval(
+            name="Instruction Adherence",
+            criteria=(
+                "Evaluate whether the response follows the explicit "
+                "instructions and behavioral constraints in the system prompt."
+            ),
+            evaluation_params=[
+                LLMTestCaseParams.INPUT,
+                LLMTestCaseParams.ACTUAL_OUTPUT,
+            ],
+            model=judge,
+        ),
+    }
+
+    rag_metrics = {
+        "faithfulness": FaithfulnessMetric(
+            model=judge,
+            include_reason=True,
+        ),
+        "context_precision": ContextualPrecisionMetric(
+            model=judge,
+            include_reason=True,
+        ),
+        "context_recall": ContextualRecallMetric(
+            model=judge,
+            include_reason=True,
+        ),
+    }
+
+    # eval for baseline / +prompt
+    if eval_mode == "baseline" or eval_mode == "+prompt":
+        metrics = (
+            shared_metrics
+            if eval_mode == "baseline"
+            else {**shared_metrics, **system_prompt_metrics}
+        )
         results = []
 
         response_failure_count = 0
@@ -181,36 +267,29 @@ def main():
             results.append(record)
             print(f"Finished {index + 1}/{len(eval_dataset)}")
 
-            results_df = pd.DataFrame(results)
+        results_df = pd.DataFrame(results)
 
-            total_eval_failures = response_failure_count + empty_output_count
+        total_eval_failures = response_failure_count + empty_output_count
 
-            results_path = make_results_path(
-                answering_model=args.answering_model,
-                judge_model=args.judge_model,
+        results_path = make_results_path(
+            answering_model=args.answering_model,
+            judge_model=args.judge_model,
+        )
+        results_df.to_csv(results_path, index=False)
+
+        print("\nAGGREGATE SCORES")
+        for metric_name in metrics:
+            print(f"{metric_name:<22} {results_df[metric_name].mean():.3f}")
+            print(
+                f"\nFailures:          {total_eval_failures}"
+                f"\nResponse failures:  {response_failure_count}"
+                f"\nEmpty outputs:      {empty_output_count}"
             )
 
-            results_df.to_csv(results_path, index=False)
+    elif eval_mode == "+prompt+rag":
+        metrics = {**shared_metrics, **system_prompt_metrics, **rag_metrics}
 
-            print("\nAGGREGATE SCORES")
-            for metric_name in metrics:
-                print(f"{metric_name:<22} {results_df[metric_name].mean():.3f}")
-                print(
-                    f"\nFailures:          {total_eval_failures}"
-                    f"\nResponse failures:  {response_failure_count}"
-                    f"\nEmpty outputs:      {empty_output_count}"
-                )
-
-    elif eval_mode == "rag":
-        # TODO: add custom metrics (safety, inclusivity, location sensitivity etc)
-        metrics = {
-            "faithfulness": FaithfulnessMetric(model=judge, include_reason=True),
-            "answer_relevancy": AnswerRelevancyMetric(model=judge, include_reason=True),
-            "context_precision": ContextualPrecisionMetric(
-                model=judge, include_reason=True
-            ),
-            "context_recall": ContextualRecallMetric(model=judge, include_reason=True),
-        }
+        print("metric names", metrics.items())
 
         results = []
 
@@ -241,6 +320,17 @@ def main():
             """
             query_results = engine.answer(question, answering_model)
 
+            if not query_results["response_success"]:
+                print("\n--- RESPONSE FAILURE ---")
+                print("Question:", question)
+                print("Model:", answering_model)
+                print("Error:", query_results.get("error"))
+                print("Retrieval success:", query_results.get("retrieval_success"))
+                print("Retrieval time:", query_results.get("retrieval_time"))
+                print("Response time:", query_results.get("response_time"))
+                print("Retrieved docs:", len(query_results.get("retrieved_docs") or []))
+                print("-----------------------\n")
+
             # check if each step was successful
             retrieval_success = query_results["retrieval_success"]
             response_success = query_results["response_success"]
@@ -267,6 +357,7 @@ def main():
             }
 
             if not retrieval_success:
+                print("Retrieval failure")
                 retrieval_failure_count += 1
                 record["eval_status"] = "skipped_retrieval_failure"
                 record["judge_model"] = None
@@ -274,6 +365,7 @@ def main():
                 continue
 
             if not response_success:
+                print("Response Failure")
                 response_failure_count += 1
                 record["eval_status"] = "skipped_response_failure"
                 record["judge_model"] = None
@@ -281,11 +373,14 @@ def main():
                 continue
 
             if not output:
+                print("No output")
                 empty_output_count += 1
                 record["eval_status"] = "skipped_empty_output"
                 record["judge_model"] = None
                 results.append(record)
                 continue
+
+            print("Successful Output")
 
             record["judge_model"] = judge_model
             record["eval_status"] = "scored"
@@ -316,7 +411,24 @@ def main():
             results.append(record)
             print(f"Finished {index + 1}/{len(eval_dataset)}")
 
+        print("\nDEBUGGING RESULTS")
+
+        print("Number of records:", len(results))
+        print("Expected metric names:", list(metrics.keys()))
+
+        for i, record in enumerate(results):
+            print(f"Record {i} keys:", list(record.keys()))
+
         results_df = pd.DataFrame(results)
+
+        print("\nDataFrame columns:")
+        print(results_df.columns.tolist())
+
+        results_df = pd.DataFrame(results)
+
+        # send results to wandb
+        table = wandb.Table(dataframe=results)
+        wandb.log({"evaluation_results": table})
 
         total_eval_failures = (
             retrieval_failure_count + response_failure_count + empty_output_count
@@ -332,6 +444,16 @@ def main():
         print("\nAGGREGATE SCORES")
         for metric_name in metrics:
             print(f"{metric_name:<22} {results_df[metric_name].mean():.3f}")
+            wandb.log({"{metric_name:<22} {results_df[metric_name].mean():.3f}"})
+            wandb.log(
+                {
+                    "total_failures": total_eval_failures,
+                    "retrieval_failures": retrieval_failure_count,
+                    "response_failures": response_failure_count,
+                    "empty_outputs": empty_output_count,
+                    "success_rate": (50 - total_eval_failures) / 50,
+                }
+            )
             print(
                 f"\nFailures:          {total_eval_failures}"
                 f"\nRetrieval failures: {retrieval_failure_count}"
