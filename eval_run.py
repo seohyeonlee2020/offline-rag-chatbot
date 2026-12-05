@@ -34,6 +34,11 @@ load_dotenv()
 
 EVAL_DATASET_PATH = "./eval_dataset/test_matrix.csv"
 INDEX_PATH = "./faiss_index"
+EVAL_MODES = [
+    "baseline",
+    "+prompt",
+    "+prompt+rag",
+]
 
 # pass off answering model as a parameter
 parser = argparse.ArgumentParser()
@@ -55,7 +60,7 @@ parser.add_argument(
 parser.add_argument(
     "--eval-mode",
     default="+prompt+rag",
-    choices=["baseline", "+prompt", "+prompt+rag"],
+    choices=EVAL_MODES,
     help="evaluation setup (with rag, no rag, more tbd)",
 )
 
@@ -76,10 +81,6 @@ run = wandb.init(
         "dataset_size": 50,
     },
 )
-
-wandb.log({"test_metric": 0.5})
-
-wandb.finish()
 
 
 def safe_filename_part(value: str) -> str:
@@ -411,19 +412,7 @@ RAG only: Faithfulness, context precision, context recall
             results.append(record)
             print(f"Finished {index + 1}/{len(eval_dataset)}")
 
-        print("\nDEBUGGING RESULTS")
-
-        print("Number of records:", len(results))
-        print("Expected metric names:", list(metrics.keys()))
-
-        for i, record in enumerate(results):
-            print(f"Record {i} keys:", list(record.keys()))
-
         results_df = pd.DataFrame(results)
-
-        print("\nDataFrame columns:")
-        print(results_df.columns.tolist())
-
         results_df = pd.DataFrame(results)
 
         # send results to wandb
@@ -460,6 +449,8 @@ RAG only: Faithfulness, context precision, context recall
                 f"\nResponse failures:  {response_failure_count}"
                 f"\nEmpty outputs:      {empty_output_count}"
             )
+
+            wandb.finish()
 
 
 if __name__ == "__main__":
