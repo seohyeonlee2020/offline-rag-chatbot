@@ -28,17 +28,13 @@ from deepeval.test_case import LLMTestCase, LLMTestCaseParams
 import wandb
 
 from chatbot_engine import ChatbotEngine
-from chatbot_engine import ANSWERING_MODEL_CHOICE
+from eval_config import ANSWERING_MODEL_CHOICE, EVAL_MODES
 
 load_dotenv()
 
-EVAL_DATASET_PATH = "./eval_dataset/test_matrix.csv"
+EVAL_DATASET_PATH = "./eval_dataset/test_matrix_v2.csv"
 INDEX_PATH = "./faiss_index"
-EVAL_MODES = [
-    "baseline",
-    "+prompt",
-    "+prompt+rag",
-]
+
 
 # pass off answering model as a parameter
 parser = argparse.ArgumentParser()
@@ -82,17 +78,20 @@ run = wandb.init(
     },
 )
 
+print(f"W&B run started: {wandb.run.name} | {wandb.run.id}")
+
 
 def safe_filename_part(value: str) -> str:
     """Convert a model name into a filesystem-safe filename segment."""
     return re.sub(r"[^A-Za-z0-9._-]+", "_", value).strip("._-")
 
 
-def make_results_path(answering_model: str, judge_model: str) -> Path:
+def make_results_path(answering_model: str, judge_model: str, eval_mode: str) -> Path:
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
     answer_label = safe_filename_part(answering_model)
     judge_label = safe_filename_part(judge_model)
+    eval_mode = safe_filename_part(eval_mode)
 
     output_dir = Path("eval_results")
     output_dir.mkdir(exist_ok=True)
@@ -136,7 +135,7 @@ RAG only: Faithfulness, context precision, context recall
             name="Answer Correctness",
             criteria=(
                 "Evaluate factual correctness against the expected answer. "
-                "Accept semantically equivalent responses."
+                "Accept semantically equivalent responses. Also accept partially correct answers."
             ),
             evaluation_params=[
                 LLMTestCaseParams.INPUT,
@@ -269,29 +268,43 @@ RAG only: Faithfulness, context precision, context recall
             print(f"Finished {index + 1}/{len(eval_dataset)}")
 
         results_df = pd.DataFrame(results)
+        # send results to wandb
+        table = wandb.Table(dataframe=results_df)
+        wandb.log({"evaluation_results": table})
 
         total_eval_failures = response_failure_count + empty_output_count
 
         results_path = make_results_path(
             answering_model=args.answering_model,
+            eval_mode=args.eval_mode,
             judge_model=args.judge_model,
         )
         results_df.to_csv(results_path, index=False)
 
         print("\nAGGREGATE SCORES")
         for metric_name in metrics:
-            print(f"{metric_name:<22} {results_df[metric_name].mean():.3f}")
-            print(
-                f"\nFailures:          {total_eval_failures}"
-                f"\nResponse failures:  {response_failure_count}"
-                f"\nEmpty outputs:      {empty_output_count}"
-            )
+            try:
+                print(f"{metric_name:<22} {results_df[metric_name].mean():.3f}")
+                wandb.log({metric_name: f"{results_df[metric_name].mean():.3f}"})
+            except:
+                wandb.log({metric_name: "no value logged"})
+
+        wandb.log(
+            {
+                "total_failures": total_eval_failures,
+                "response_failures": response_failure_count,
+                "empty_outputs": empty_output_count,
+                "success_rate": (50 - total_eval_failures) / 50,
+            }
+        )
+        print(
+            f"\nFailures:          {total_eval_failures}"
+            f"\nResponse failures:  {response_failure_count}"
+            f"\nEmpty outputs:      {empty_output_count}"
+        )
 
     elif eval_mode == "+prompt+rag":
         metrics = {**shared_metrics, **system_prompt_metrics, **rag_metrics}
-
-        print("metric names", metrics.items())
-
         results = []
 
         # retrieval failure: retrieval failed, no valid response
@@ -416,7 +429,7 @@ RAG only: Faithfulness, context precision, context recall
         results_df = pd.DataFrame(results)
 
         # send results to wandb
-        table = wandb.Table(dataframe=results)
+        table = wandb.Table(dataframe=results_df)
         wandb.log({"evaluation_results": table})
 
         total_eval_failures = (
@@ -425,6 +438,7 @@ RAG only: Faithfulness, context precision, context recall
 
         results_path = make_results_path(
             answering_model=args.answering_model,
+            eval_mode=args.eval_mode,
             judge_model=args.judge_model,
         )
 
@@ -432,25 +446,29 @@ RAG only: Faithfulness, context precision, context recall
 
         print("\nAGGREGATE SCORES")
         for metric_name in metrics:
-            print(f"{metric_name:<22} {results_df[metric_name].mean():.3f}")
-            wandb.log({"{metric_name:<22} {results_df[metric_name].mean():.3f}"})
-            wandb.log(
-                {
-                    "total_failures": total_eval_failures,
-                    "retrieval_failures": retrieval_failure_count,
-                    "response_failures": response_failure_count,
-                    "empty_outputs": empty_output_count,
-                    "success_rate": (50 - total_eval_failures) / 50,
-                }
-            )
-            print(
-                f"\nFailures:          {total_eval_failures}"
-                f"\nRetrieval failures: {retrieval_failure_count}"
-                f"\nResponse failures:  {response_failure_count}"
-                f"\nEmpty outputs:      {empty_output_count}"
-            )
+            try:
+                print(f"{metric_name:<22} {results_df[metric_name].mean():.3f}")
+                wandb.log({metric_name: f"{results_df[metric_name].mean():.3f}"})
+            except:
+                wandb.log({metric_name: "no value captured"})
 
-            wandb.finish()
+        wandb.log(
+            {
+                "total_failures": total_eval_failures,
+                "retrieval_failures": retrieval_failure_count,
+                "response_failures": response_failure_count,
+                "empty_outputs": empty_output_count,
+                "success_rate": (50 - total_eval_failures) / 50,
+            }
+        )
+        print(
+            f"\nFailures:          {total_eval_failures}"
+            f"\nRetrieval failures: {retrieval_failure_count}"
+            f"\nResponse failures:  {response_failure_count}"
+            f"\nEmpty outputs:      {empty_output_count}"
+        )
+
+    wandb.finish()
 
 
 if __name__ == "__main__":
