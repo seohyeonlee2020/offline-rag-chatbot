@@ -24,6 +24,7 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 
 from chatbot_engine import ChatbotEngine
 from chatbot_engine import *
+from chatbot_engine import ANSWERING_MODEL_CHOICE
 
 # Streamlit App Configuration
 st.set_page_config(
@@ -60,9 +61,7 @@ with st.sidebar:
         st.rerun()
 
     # TODO: figure out ways to incorporate model choice
-    user_model_choice = st.selectbox(
-        "Model:", ["qwen2:0.5b", "qwen3:0.6b", "tinyllama"], index=0
-    )
+    user_model_choice = st.selectbox("Model:", ANSWERING_MODEL_CHOICE, index=0)
 
 
 # Cache engine instance so FAISS index loads into memory only ONCE per session
@@ -185,18 +184,23 @@ if user_question := st.chat_input(
                         with st.expander("🔍 Source Documents & Debug Info"):
                             if retrieval_success:
                                 st.markdown("**Retrieved Documents:**")
-                                for i, doc in enumerate(retrieved_docs, 1):
-                                    with st.container():
-                                        st.markdown(
-                                            f"**📄 Document {i}: {doc.metadata.get('filename', 'Unknown')}**"
+                                for doc in retrieved_docs:
+                                    try:
+                                        st.write(doc)
+                                        """
+                                        st.write(
+                                            doc.metadata.get("filename", "Unknown")
                                         )
                                         st.markdown(
                                             f"*Characters: {doc.metadata.get('char_count', 'N/A')} | Words: {doc.metadata.get('word_count', 'N/A')}*"
                                         )
                                         st.markdown(
                                             f"```\n{doc.page_content[:300]}{'...' if len(doc.page_content) > 300 else ''}\n```"
-                                        )
+                                        ) """
                                         st.markdown("---")
+                                    except Exception as e:
+                                        st.write(f"Document rendering failed: {e}")
+
                     except:
                         st.markdown("Ask a question to see retrieved documents")
 
